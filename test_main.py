@@ -37,6 +37,18 @@ class CheckTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             main.check(self.good[:-12])
 
+    def test_pinned_digest_and_signature(self):
+        import hashlib
+
+        self.assertEqual(
+            hashlib.sha256(self.good).hexdigest(), main.PINNED_SHA256
+        )
+        self.assertEqual(self.good[:8], main.PNG_MAGIC)
+        self.assertEqual(len(self.good), 531797)
+        flipped = self.good[:200] + bytes([self.good[200] ^ 0x01]) + self.good[201:]
+        with self.assertRaises(AssertionError):
+            main.check(flipped)
+
     def test_rejects_oversized(self):
         with self.assertRaises(AssertionError):
             main.check(self.good + b"\x00" * main.MAX_BYTES)

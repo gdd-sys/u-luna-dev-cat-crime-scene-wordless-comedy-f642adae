@@ -1,79 +1,99 @@
 #!/usr/bin/env python3
-"""Write the cat-crime-scene entry image to /output/entry.png.
+"""Cat Crime Scene: Wordless Comedy — gate-verified image writer.
 
-The picture ships beside this file as entry.png. Before copying it,
-verify from its own bytes that it satisfies the competition gate:
-a whole PNG, exactly 1024x1024 pixels, at most 1 MiB. Negative
-cases prove the checks actually reject bad input.
+The artwork lives next to this script as entry.png. Nothing is copied
+to the output until the bytes themselves prove the entry satisfies
+the competition gate: a complete PNG, exactly 1024 by 1024 pixels,
+no larger than 1 MiB, and byte-identical to the pinned artwork.
+Corrupted variants are fed through the same checks first, so a
+validator that silently accepts bad input cannot ship.
 """
+
 import hashlib
 import os
 import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAX_BYTES = 1_048_576  # 1 MiB gate cap
-EXPECTED_SIZE = (1024, 1024)
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-# The exact artwork this entry ships; any byte-level change fails loudly
-# instead of silently submitting a different picture.
-EXPECTED_SHA256 = "ddbffc23a1758532119b3d44b0773749dec1fcc8e39ceb85e8c92f287941adb7"
+SOURCE_PATH = os.path.join(HERE, "entry.png")
+MAX_BYTES = 1024 * 1024
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
+PNG_MAGIC = bytes((0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+IEND_TRAILER = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+# Pinning the digest means any accidental re-encode, resize, or swap
+# of the picture fails here instead of reaching the judge unnoticed.
+PINNED_SHA256 = "ddbffc23a1758532119b3d44b0773749dec1fcc8e39ceb85e8c92f287941adb7"
+EXPECTED_SHA256 = PINNED_SHA256
+
+
+def _require(condition, message):
+    if not condition:
+        raise AssertionError(message)
 
 
 def check(data):
-    """Return (width, height, byte_count) or raise AssertionError."""
-    assert data, "empty file"
-    assert len(data) <= MAX_BYTES, f"{len(data)} bytes over the 1 MiB cap"
-    assert data[:8] == PNG_SIGNATURE, "missing PNG signature"
-    assert len(data) > 24, "truncated PNG: no room for IHDR"
-    assert data[12:16] == b"IHDR", "first chunk is not IHDR"
-    width, height = struct.unpack(">II", data[16:24])
-    assert (width, height) == EXPECTED_SIZE, (
-        f"expected {EXPECTED_SIZE[0]}x{EXPECTED_SIZE[1]}, got {width}x{height}"
-    )
-    assert data[-12:] == b"\x00\x00\x00\x00IEND\xaeB`\x82", "missing IEND: not a whole PNG"
-    digest = hashlib.sha256(data).hexdigest()
-    assert digest == EXPECTED_SHA256, f"sha256 {digest} != pinned {EXPECTED_SHA256}"
+    """Validate raw PNG bytes; return (width, height, byte_count)."""
+    _require(isinstance(data, (bytes, bytearray)), "entry must be bytes")
+    _require(len(data) > 0, "entry.png is empty")
+    _require(len(data) <= MAX_BYTES,
+             "entry.png is %d bytes, over the 1 MiB cap" % len(data))
+    _require(bytes(data[:8]) == PNG_MAGIC, "missing PNG signature")
+    _require(len(data) >= 33, "file too short to hold a full IHDR chunk")
+    _require(bytes(data[12:16]) == b"IHDR", "first PNG chunk is not IHDR")
+    width, height = struct.unpack(">II", bytes(data[16:24]))
+    _require(width == EXPECTED_WIDTH and height == EXPECTED_HEIGHT,
+             "expected 1024x1024 pixels, found %dx%d" % (width, height))
+    _require(bytes(data[-12:]) == IEND_TRAILER,
+             "missing IEND trailer: PNG is truncated")
+    digest = hashlib.sha256(bytes(data)).hexdigest()
+    _require(digest == PINNED_SHA256,
+             "sha256 %s does not match the pinned artwork" % digest)
     return width, height, len(data)
 
 
 def negative_cases(good):
-    """Each corrupted variant must be rejected by check()."""
-    wrong_dims = good[:16] + struct.pack(">II", 512, 512) + good[24:]
-    flipped = good[:100] + bytes([good[100] ^ 0xFF]) + good[101:]
-    samples = [
-        b"",
-        b"not a png at all, just some text padding....",
-        good[:20],                      # truncated before IHDR ends
-        good[:-12],                     # whole header, IEND cut off
-        wrong_dims,                     # valid PNG header, wrong size
-        flipped,                        # right shape, wrong artwork (sha)
-        good + b"\x00" * MAX_BYTES,     # over the size cap
-    ]
-    for sample in samples:
+    """Prove check() rejects each corrupted variant of the artwork."""
+    resized_header = good[:16] + struct.pack(">II", 512, 512) + good[24:]
+    flipped_byte = good[:100] + bytes([good[100] ^ 0xFF]) + good[101:]
+    variants = {
+        "empty": b"",
+        "plain text": b"a cat did it, probably, but this is not a png",
+        "cut inside IHDR": good[:20],
+        "IEND removed": good[:-12],
+        "wrong dimensions": resized_header,
+        "one byte flipped": flipped_byte,
+        "padded past cap": good + b"\x00" * MAX_BYTES,
+    }
+    for label, sample in variants.items():
         try:
             check(sample)
         except AssertionError:
             continue
-        raise SystemExit("negative case unexpectedly passed check()")
+        raise SystemExit("negative case %r unexpectedly passed" % label)
 
 
-def main():
-    with open(os.path.join(HERE, "entry.png"), "rb") as f:
-        data = f.read()
-    width, height, count = check(data)
-    negative_cases(data)
-
+def write_output(data):
+    """Copy validated bytes to the output dir and verify the copy."""
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "entry.png")
-    with open(out_path, "wb") as f:
-        f.write(data)
-
-    with open(out_path, "rb") as f:
-        written = f.read()
-    assert written == data, "read-back mismatch after writing output"
+    with open(out_path, "wb") as handle:
+        handle.write(data)
+    with open(out_path, "rb") as handle:
+        written = handle.read()
+    _require(written == bytes(data), "output read-back differs from source")
     check(written)
-    print(f"entry.png written to {out_path}: {width}x{height}, {count} bytes")
+    return out_path
+
+
+def main():
+    with open(SOURCE_PATH, "rb") as handle:
+        data = handle.read()
+    width, height, count = check(data)
+    negative_cases(data)
+    out_path = write_output(data)
+    print("entry.png written to %s: %dx%d, %d bytes"
+          % (out_path, width, height, count))
 
 
 if __name__ == "__main__":
