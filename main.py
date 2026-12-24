@@ -9,6 +9,7 @@ Corrupted variants are fed through the same checks first, so a
 validator that silently accepts bad input cannot ship.
 """
 
+import binascii
 import hashlib
 import os
 import struct
@@ -40,6 +41,9 @@ def check(data):
     _require(bytes(data[:8]) == PNG_MAGIC, "missing PNG signature")
     _require(len(data) >= 33, "file too short to hold a full IHDR chunk")
     _require(bytes(data[12:16]) == b"IHDR", "first PNG chunk is not IHDR")
+    ihdr_crc_stored = struct.unpack(">I", bytes(data[29:33]))[0]
+    ihdr_crc_actual = binascii.crc32(bytes(data[12:29])) & 0xFFFFFFFF
+    _require(ihdr_crc_actual == ihdr_crc_stored, "IHDR chunk CRC mismatch")
     width, height = struct.unpack(">II", bytes(data[16:24]))
     _require(width == EXPECTED_WIDTH and height == EXPECTED_HEIGHT,
              "expected 1024x1024 pixels, found %dx%d" % (width, height))
